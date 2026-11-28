@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:public_transport_assistant/api/city_data.dart';
 import 'package:public_transport_assistant/map_view/map_widget.dart';
+import 'package:public_transport_assistant/map_view/route_selector_card.dart';
+import 'package:public_transport_assistant/map_view/stop_search_sheet.dart';
 
 class MapView extends StatefulWidget {
   const MapView({super.key});
@@ -21,13 +23,16 @@ class _MapViewState extends State<MapView> {
   ];
 
   late Future<CityData> _cityFuture;
+  late TimeOfDay _departureTime;
   String? _originStop;
   String? _destinationStop;
+  bool _isSearching = false;
 
   @override
   void initState() {
     super.initState();
     _cityFuture = CityData.fromFile(_cityFilePath);
+    _departureTime = TimeOfDay.now();
   }
 
   void _retryLoad() {
@@ -45,8 +50,58 @@ class _MapViewState extends State<MapView> {
     _notifyRouteChange();
   }
 
+  Future<void> _pickDepartureTime() async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: _departureTime,
+    );
+
+    if (picked != null && mounted) {
+      setState(() => _departureTime = picked);
+      _notifyRouteChange();
+    }
+  }
+
+  void _resetDepartureTimeToNow() {
+    setState(() => _departureTime = TimeOfDay.now());
+    _notifyRouteChange();
+  }
+
+  Future<void> _searchRoute(CityData cityData) async {
+    final origin = _originStop;
+    final destination = _destinationStop;
+    if (origin == null || destination == null || origin == destination) {
+      return;
+    }
+
+    setState(() => _isSearching = true);
+
+    try {
+      // Replace this with your routing call using `cityData`, `origin`,
+      // `destination`, and `_departureTime`.
+      debugPrint(
+        'Searching route in ${cityData.runtimeType}: '
+        '$origin -> $destination at ${_formattedDepartureTime()}',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    } finally {
+      if (mounted) {
+        setState(() => _isSearching = false);
+      }
+    }
+  }
+
+  String _formattedDepartureTime() {
+    final hour = _departureTime.hour.toString().padLeft(2, '0');
+    final minute = _departureTime.minute.toString().padLeft(2, '0');
+    return '$hour:$minute';
+  }
+
   void _notifyRouteChange() {
-    debugPrint('Selected route: $_originStop -> $_destinationStop');
+    debugPrint(
+      'Selected route: $_originStop -> $_destinationStop at '
+      '${_formattedDepartureTime()}',
+    );
   }
 
   Future<void> _pickStop({
@@ -61,14 +116,14 @@ class _MapViewState extends State<MapView> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (context) => _StopSearchSheet(
+      builder: (context) => StopSearchSheet(
         title: title,
         stops: _stops,
         selectedStop: currentValue,
       ),
     );
 
-    if (result != null) {
+    if (result != null && mounted) {
       onSelected(result);
     }
   }
@@ -107,17 +162,22 @@ class _MapViewState extends State<MapView> {
             return const Center(child: Text('No city data available'));
           }
 
+          final cityData = snapshot.data!;
+
           return SafeArea(
             child: Stack(
               children: [
-                Positioned.fill(child: MapWidget(cityData: snapshot.data!)),
+                Positioned.fill(child: MapWidget(cityData: cityData)),
                 Align(
                   alignment: Alignment.topCenter,
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-                    child: _RouteSelectorCard(
+                    child: RouteSelectorCard(
                       origin: _originStop,
                       destination: _destinationStop,
+                      departureTimeLabel: _departureTime.format(context),
+                      onTimeTap: _pickDepartureTime,
+                      onResetTime: _resetDepartureTimeToNow,
                       onOriginTap: () => _pickStop(
                         title: 'Select origin stop',
                         currentValue: _originStop,
@@ -149,6 +209,8 @@ class _MapViewState extends State<MapView> {
                       onSwap: (_originStop != null || _destinationStop != null)
                           ? _swapStops
                           : null,
+                      onSearch: () => _searchRoute(cityData),
+                      isSearching: _isSearching,
                     ),
                   ),
                 ),
@@ -156,261 +218,6 @@ class _MapViewState extends State<MapView> {
             ),
           );
         },
-      ),
-    );
-  }
-}
-
-class _RouteSelectorCard extends StatelessWidget {
-  const _RouteSelectorCard({
-    required this.origin,
-    required this.destination,
-    required this.onOriginTap,
-    required this.onDestinationTap,
-    required this.onClearOrigin,
-    required this.onClearDestination,
-    required this.onSwap,
-  });
-
-  final String? origin;
-  final String? destination;
-  final VoidCallback onOriginTap;
-  final VoidCallback onDestinationTap;
-  final VoidCallback? onClearOrigin;
-  final VoidCallback? onClearDestination;
-  final VoidCallback? onSwap;
-
-  @override
-  Widget build(BuildContext context) {
-    final sameStopSelected =
-        origin != null && destination != null && origin == destination;
-
-    return Card(
-      elevation: 4,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    children: [
-                      _StopPickerField(
-                        hint: 'Select origin stop',
-                        icon: Icons.trip_origin,
-                        value: origin,
-                        onTap: onOriginTap,
-                        onClear: onClearOrigin,
-                      ),
-                      const SizedBox(height: 8),
-                      _StopPickerField(
-                        hint: 'Select destination stop',
-                        icon: Icons.location_on,
-                        value: destination,
-                        onTap: onDestinationTap,
-                        onClear: onClearDestination,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                IconButton(
-                  tooltip: 'Swap stops',
-                  onPressed: onSwap,
-                  icon: const Icon(Icons.swap_vert),
-                ),
-              ],
-            ),
-            if (sameStopSelected) ...[
-              const SizedBox(height: 6),
-              Text(
-                'Origin and destination stops are the same.',
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: Theme.of(context).colorScheme.error),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _StopPickerField extends StatelessWidget {
-  const _StopPickerField({
-    required this.hint,
-    required this.icon,
-    required this.value,
-    required this.onTap,
-    required this.onClear,
-  });
-
-  final String hint;
-  final IconData icon;
-  final String? value;
-  final VoidCallback onTap;
-  final VoidCallback? onClear;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: InputDecorator(
-        isEmpty: value == null,
-        decoration: InputDecoration(
-          prefixIcon: Icon(icon, size: 20),
-          suffixIcon: onClear != null
-              ? IconButton(
-                  tooltip: 'Clear',
-                  icon: const Icon(Icons.close, size: 18),
-                  onPressed: onClear,
-                )
-              : const Icon(Icons.search, size: 20),
-          isDense: true,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 12,
-            vertical: 10,
-          ),
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-        ),
-        child: Text(
-          value ?? hint,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: value != null
-              ? theme.textTheme.bodyMedium
-              : theme.textTheme.bodyMedium?.copyWith(color: theme.hintColor),
-        ),
-      ),
-    );
-  }
-}
-
-class _StopSearchSheet extends StatefulWidget {
-  const _StopSearchSheet({
-    required this.title,
-    required this.stops,
-    required this.selectedStop,
-  });
-
-  final String title;
-  final List<String> stops;
-  final String? selectedStop;
-
-  @override
-  State<_StopSearchSheet> createState() => _StopSearchSheetState();
-}
-
-class _StopSearchSheetState extends State<_StopSearchSheet> {
-  final TextEditingController _searchController = TextEditingController();
-  String _query = '';
-
-  @override
-  void dispose() {
-    _searchController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final normalizedQuery = _query.trim().toLowerCase();
-    final filteredStops = normalizedQuery.isEmpty
-        ? widget.stops
-        : widget.stops
-              .where((stop) => stop.toLowerCase().contains(normalizedQuery))
-              .toList();
-
-    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
-
-    return Padding(
-      padding: EdgeInsets.only(bottom: bottomInset),
-      child: SizedBox(
-        height: MediaQuery.sizeOf(context).height * 0.65,
-        child: Column(
-          children: [
-            const SizedBox(height: 12),
-            Container(
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.outlineVariant,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      widget.title,
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close),
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: TextField(
-                controller: _searchController,
-                autofocus: true,
-                textInputAction: TextInputAction.search,
-                decoration: InputDecoration(
-                  hintText: 'Type stop name...',
-                  prefixIcon: const Icon(Icons.search),
-                  suffixIcon: _query.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(Icons.clear),
-                          onPressed: () {
-                            _searchController.clear();
-                            setState(() => _query = '');
-                          },
-                        )
-                      : null,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                onChanged: (value) => setState(() => _query = value),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Expanded(
-              child: filteredStops.isEmpty
-                  ? const Center(child: Text('No matching stops found'))
-                  : ListView.separated(
-                      itemCount: filteredStops.length,
-                      separatorBuilder: (_, __) => const Divider(height: 1),
-                      itemBuilder: (context, index) {
-                        final stop = filteredStops[index];
-                        final isSelected = stop == widget.selectedStop;
-                        return ListTile(
-                          leading: const Icon(Icons.directions_bus_outlined),
-                          title: Text(stop),
-                          trailing: isSelected
-                              ? Icon(
-                                  Icons.check,
-                                  color: Theme.of(context).colorScheme.primary,
-                                )
-                              : null,
-                          onTap: () => Navigator.of(context).pop(stop),
-                        );
-                      },
-                    ),
-            ),
-          ],
-        ),
       ),
     );
   }
