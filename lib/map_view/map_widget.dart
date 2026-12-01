@@ -7,9 +7,18 @@ import 'package:public_transport_assistant/api/city_data.dart';
 import 'package:public_transport_assistant/api/model.dart';
 
 class MapWidget extends StatefulWidget {
-  const MapWidget({super.key, required this.cityData});
+  const MapWidget({
+    super.key,
+    required this.cityData,
+    this.originStop,
+    this.destinationStop,
+    this.onClosestStopDetected,
+  });
 
   final CityData cityData;
+  final String? originStop;
+  final String? destinationStop;
+  final ValueChanged<String>? onClosestStopDetected;
 
   @override
   State<MapWidget> createState() => _MapWidgetState();
@@ -18,11 +27,9 @@ class MapWidget extends StatefulWidget {
 class _MapWidgetState extends State<MapWidget> {
   MapLibreMapController? _mapController;
 
-  StopGroup? _closestStopGroup;
-
   bool _styleLoaded = false;
   bool _markersAdded = false;
-  bool _closestStopLayerAdded = false;
+  bool _selectedStopsLayerAdded = false;
 
   bool _isFollowingUser = true;
 
@@ -37,8 +44,16 @@ class _MapWidgetState extends State<MapWidget> {
   @override
   void didUpdateWidget(covariant MapWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.cityData, widget.cityData)) {
+
+    final cityChanged = !identical(oldWidget.cityData, widget.cityData);
+    final selectionChanged =
+        oldWidget.originStop != widget.originStop ||
+        oldWidget.destinationStop != widget.destinationStop;
+
+    if (cityChanged) {
       _applyCityData(widget.cityData, resetLayers: true);
+    } else if (selectionChanged) {
+      _updateSelectedStopsLayer();
     }
   }
 
@@ -60,8 +75,7 @@ class _MapWidgetState extends State<MapWidget> {
 
     if (resetLayers) {
       _markersAdded = false;
-      _closestStopLayerAdded = false;
-      _closestStopGroup = null;
+      _selectedStopsLayerAdded = false;
     }
 
     _addMarkersIfReady();
@@ -79,8 +93,7 @@ class _MapWidgetState extends State<MapWidget> {
     _styleLoaded = true;
 
     _markersAdded = false;
-    _closestStopLayerAdded = false;
-    _closestStopGroup = null;
+    _selectedStopsLayerAdded = false;
 
     _addMarkersIfReady();
   }
@@ -130,6 +143,8 @@ class _MapWidgetState extends State<MapWidget> {
         ),
       );
 
+      await _updateSelectedStopsLayer();
+
       // IMPORTANT:
       // Do not animate the camera here.
       // Location tracking controls the camera automatically.
@@ -139,29 +154,104 @@ class _MapWidgetState extends State<MapWidget> {
     }
   }
 
-  void _onUserLocationUpdated(UserLocation userLocation) {
-    final position = userLocation.position;
-    final cityData = widget.cityData;
+  bool _matchesSelection(Stop stop, String? selectedValue) {
+    if (selectedValue == null) return false;
+    return stop.name == selectedValue || stop.id == selectedValue;
+  }
 
-    StopGroup? closestStopGroup;
-    double minDistance = double.infinity;
+  Map<String, Object> _buildSelectedStopsGeoJson() {
+    final features = [];
 
-    for (final group in cityData.stopGroups.values) {
-      final distanceSquared = geo.Haversine().distance(
-        geo.LatLng(position.latitude, position.longitude),
-        geo.LatLng(group.latitude, group.longitude),
+    for (final stop in widget.cityData.stops.values) {
+      final isOrigin = _matchesSelection(stop, widget.originStop);
+      final isDestination = _matchesSelection(stop, widget.destinationStop);
+
+      if (!isOrigin && !isDestination) continue;
+
+      final role = isOrigin ? 'origin' : 'destination';
+      features.add({
+        'type': 'Feature',
+        'geometry': {
+          'type': 'Point',
+          'coordinates': [stop.longitude, stop.latitude],
+        },
+        'properties': {'id': stop.id, 'name': stop.name, 'role': role},
+      });
+    }
+
+    return {'type': 'FeatureCollection', 'features': features};
+  }
+
+  Future<void> _updateSelectedStopsLayer() async {
+    final controller = _mapController;
+    if (controller == null || !_styleLoaded || !_markersAdded) {
+      return;
+    }
+
+    final geoJson = _buildSelectedStopsGeoJson();
+
+    try {
+      if (_selectedStopsLayerAdded) {
+        await controller.setGeoJsonSource('selected-stops-source', geoJson);
+        return;
+      }
+
+      await controller.addSource(
+        'selected-stops-source',
+        GeojsonSourceProperties(data: geoJson),
       );
 
-      if (distanceSquared < minDistance) {
-        minDistance = distanceSquared;
-        closestStopGroup = group;
+      // Green (#2E7D32) for origin, orange (#EF6C00) for destination.
+      await controller.addCircleLayer(
+        'selected-stops-source',
+        'selected-stops-layer',
+        const CircleLayerProperties(
+          circleRadius: 8,
+          circleColor: [
+            'match',
+            ['get', 'role'],
+            'origin',
+            '#2E7D32',
+            'destination',
+            '#EF6C00',
+            '#2E7D32',
+          ],
+          circleOpacity: 1.0,
+          circleStrokeColor: '#FFFFFF',
+          circleStrokeWidth: 2,
+        ),
+      );
+
+      _selectedStopsLayerAdded = true;
+    } catch (e) {
+      debugPrint('Failed to update selected stops layer: $e');
+    }
+  }
+
+  void _onUserLocationUpdated(UserLocation userLocation) {
+    final onClosestStopDetected = widget.onClosestStopDetected;
+    if (onClosestStopDetected == null) return;
+
+    final position = userLocation.position;
+    final userLatLng = geo.LatLng(position.latitude, position.longitude);
+
+    Stop? closestStop;
+    double minDistance = double.infinity;
+
+    for (final stop in widget.cityData.stops.values) {
+      final distance = geo.Haversine().distance(
+        userLatLng,
+        geo.LatLng(stop.latitude, stop.longitude),
+      );
+
+      if (distance < minDistance) {
+        minDistance = distance;
+        closestStop = stop;
       }
     }
 
-    if (closestStopGroup != null &&
-        _closestStopGroup?.id != closestStopGroup.id) {
-      _closestStopGroup = closestStopGroup;
-      _highlightClosestStop(closestStopGroup);
+    if (closestStop != null) {
+      onClosestStopDetected(closestStop.name);
     }
   }
 
@@ -203,56 +293,6 @@ class _MapWidgetState extends State<MapWidget> {
       });
     } catch (e) {
       debugPrint('Failed to resume location tracking: $e');
-    }
-  }
-
-  Future<void> _highlightClosestStop(StopGroup stopGroup) async {
-    final controller = _mapController;
-    if (controller == null || !_styleLoaded || !_markersAdded) {
-      return;
-    }
-
-    final features = <Object>[];
-
-    for (final stop in stopGroup.stops) {
-      features.add({
-        'type': 'Feature',
-        'geometry': {
-          'type': 'Point',
-          'coordinates': [stop.longitude, stop.latitude],
-        },
-        'properties': {'id': stop.id, 'name': stop.name},
-      });
-    }
-
-    final geoJson = {'type': 'FeatureCollection', 'features': features};
-
-    try {
-      if (_closestStopLayerAdded) {
-        await controller.setGeoJsonSource('closest-stop-source', geoJson);
-        return;
-      }
-
-      await controller.addSource(
-        'closest-stop-source',
-        GeojsonSourceProperties(data: geoJson),
-      );
-
-      await controller.addCircleLayer(
-        'closest-stop-source',
-        'closest-stop-layer',
-        const CircleLayerProperties(
-          circleRadius: 8,
-          circleColor: '#FF5722',
-          circleOpacity: 1.0,
-          circleStrokeColor: '#FFFFFF',
-          circleStrokeWidth: 2,
-        ),
-      );
-
-      _closestStopLayerAdded = true;
-    } catch (e) {
-      debugPrint('Failed to highlight closest stop: $e');
     }
   }
 

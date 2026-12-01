@@ -87,7 +87,7 @@ class RouteSelectorCard extends StatelessWidget {
                   const SizedBox(width: _gap),
                   SizedBox(
                     width: _trailingWidth,
-                    child: IconButton.filledTonal(
+                    child: IconButton.outlined(
                       onPressed: onSwap,
                       icon: const Icon(Icons.swap_vert),
                       tooltip: 'Swap stops',

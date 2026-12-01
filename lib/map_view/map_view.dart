@@ -13,19 +13,12 @@ class MapView extends StatefulWidget {
 
 class _MapViewState extends State<MapView> {
   static const String _cityFilePath = 'city.bin';
-  static const List<String> _stops = [
-    'Central Station',
-    'City Hall',
-    'University',
-    'North Park',
-    'Harbor Terminal',
-    'Airport',
-  ];
 
   late Future<CityData> _cityFuture;
   late TimeOfDay _departureTime;
   String? _originStop;
   String? _destinationStop;
+  bool _hasUserModifiedOrigin = false;
   bool _isSearching = false;
 
   @override
@@ -35,9 +28,62 @@ class _MapViewState extends State<MapView> {
     _departureTime = TimeOfDay.now();
   }
 
+  List<String> _extractStops(CityData cityData) {
+    final seen = <String>{};
+    final stops = <String>[];
+
+    for (final group in cityData.stopGroups.values) {
+      for (final stop in group.stops) {
+        final label = stop.name;
+        if (seen.add(label)) {
+          stops.add(label);
+        }
+      }
+    }
+
+    return stops;
+  }
+
+  void _syncSelectionWithStops(List<String> availableStops) {
+    final validSet = availableStops.toSet();
+    final originValid = _originStop == null || validSet.contains(_originStop);
+    final destinationValid =
+        _destinationStop == null || validSet.contains(_destinationStop);
+
+    if (originValid && destinationValid) {
+      return;
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      setState(() {
+        if (!originValid) {
+          _originStop = null;
+          _hasUserModifiedOrigin = false;
+        }
+        if (!destinationValid) {
+          _destinationStop = null;
+        }
+      });
+      _notifyRouteChange();
+    });
+  }
+
+  void _handleClosestStopDetected(String stopLabel) {
+    if (!mounted || _hasUserModifiedOrigin || _originStop == stopLabel) {
+      return;
+    }
+
+    setState(() {
+      _originStop = stopLabel;
+    });
+    _notifyRouteChange();
+  }
+
   void _retryLoad() {
     setState(() {
       _cityFuture = CityData.fromFile(_cityFilePath);
+      _hasUserModifiedOrigin = false;
     });
   }
 
@@ -46,6 +92,7 @@ class _MapViewState extends State<MapView> {
       final temp = _originStop;
       _originStop = _destinationStop;
       _destinationStop = temp;
+      _hasUserModifiedOrigin = true;
     });
     _notifyRouteChange();
   }
@@ -106,6 +153,7 @@ class _MapViewState extends State<MapView> {
 
   Future<void> _pickStop({
     required String title,
+    required List<String> availableStops,
     required String? currentValue,
     required ValueChanged<String?> onSelected,
   }) async {
@@ -118,7 +166,7 @@ class _MapViewState extends State<MapView> {
       ),
       builder: (context) => StopSearchSheet(
         title: title,
-        stops: _stops,
+        stops: availableStops,
         selectedStop: currentValue,
       ),
     );
@@ -163,11 +211,20 @@ class _MapViewState extends State<MapView> {
           }
 
           final cityData = snapshot.data!;
+          final availableStops = _extractStops(cityData);
+          _syncSelectionWithStops(availableStops);
 
           return SafeArea(
             child: Stack(
               children: [
-                Positioned.fill(child: MapWidget(cityData: cityData)),
+                Positioned.fill(
+                  child: MapWidget(
+                    cityData: cityData,
+                    originStop: _originStop,
+                    destinationStop: _destinationStop,
+                    onClosestStopDetected: _handleClosestStopDetected,
+                  ),
+                ),
                 Align(
                   alignment: Alignment.topCenter,
                   child: Padding(
@@ -180,14 +237,19 @@ class _MapViewState extends State<MapView> {
                       onResetTime: _resetDepartureTimeToNow,
                       onOriginTap: () => _pickStop(
                         title: 'Select origin stop',
+                        availableStops: availableStops,
                         currentValue: _originStop,
                         onSelected: (value) {
-                          setState(() => _originStop = value);
+                          setState(() {
+                            _originStop = value;
+                            _hasUserModifiedOrigin = true;
+                          });
                           _notifyRouteChange();
                         },
                       ),
                       onDestinationTap: () => _pickStop(
                         title: 'Select destination stop',
+                        availableStops: availableStops,
                         currentValue: _destinationStop,
                         onSelected: (value) {
                           setState(() => _destinationStop = value);
@@ -196,7 +258,10 @@ class _MapViewState extends State<MapView> {
                       ),
                       onClearOrigin: _originStop != null
                           ? () {
-                              setState(() => _originStop = null);
+                              setState(() {
+                                _originStop = null;
+                                _hasUserModifiedOrigin = true;
+                              });
                               _notifyRouteChange();
                             }
                           : null,

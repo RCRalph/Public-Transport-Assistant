@@ -36,6 +36,10 @@ Project for mobile systems
 #### 23.11.2026 - 29.11.2026
 - Added UI for selecting route
 
+#### 30.11.2026 - 06.12.2026
+- Updated stop listing to show actual stops
+- Changed default origin stop to be the closest one
+
 ## Getting Started
 
 This project is a starting point for a Flutter application.
