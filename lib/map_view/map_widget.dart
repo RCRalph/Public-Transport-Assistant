@@ -12,12 +12,14 @@ class MapWidget extends StatefulWidget {
     required this.cityData,
     this.originStop,
     this.destinationStop,
+    this.routeLegs = const [],
     this.onClosestStopDetected,
   });
 
   final CityData cityData;
   final String? originStop;
   final String? destinationStop;
+  final List<TransitConnection> routeLegs;
   final ValueChanged<String>? onClosestStopDetected;
 
   @override
@@ -25,11 +27,23 @@ class MapWidget extends StatefulWidget {
 }
 
 class _MapWidgetState extends State<MapWidget> {
+  static const List<String> _tripPalette = [
+    '#D32F2F', // Red
+    '#1565C0', // Blue
+    '#2E7D32', // Green
+    '#6A1B9A', // Purple
+    '#00838F', // Teal
+    '#AD1457', // Magenta
+    '#4E342E', // Brown
+    '#283593', // Indigo
+  ];
+
   MapLibreMapController? _mapController;
 
   bool _styleLoaded = false;
   bool _markersAdded = false;
   bool _selectedStopsLayerAdded = false;
+  bool _routeLayerAdded = false;
 
   bool _isFollowingUser = true;
 
@@ -49,12 +63,49 @@ class _MapWidgetState extends State<MapWidget> {
     final selectionChanged =
         oldWidget.originStop != widget.originStop ||
         oldWidget.destinationStop != widget.destinationStop;
+    final routeChanged = !_legsEqual(oldWidget.routeLegs, widget.routeLegs);
 
     if (cityChanged) {
       _applyCityData(widget.cityData, resetLayers: true);
-    } else if (selectionChanged) {
-      _updateSelectedStopsLayer();
+    } else {
+      if (selectionChanged) {
+        _updateSelectedStopsLayer();
+      }
+      if (routeChanged) {
+        _updateRouteLayer();
+        if (widget.routeLegs.isNotEmpty) {
+          _fitCameraToRoute();
+        }
+      }
     }
+  }
+
+  bool _legsEqual(List<TransitConnection> a, List<TransitConnection> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].fromStopId != b[i].fromStopId ||
+          a[i].toStopId != b[i].toStopId ||
+          a[i].tripId != b[i].tripId ||
+          a[i].departureTime != b[i].departureTime ||
+          a[i].arrivalTime != b[i].arrivalTime) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Map<Object, String> _buildTripColorMap() {
+    final map = <Object, String>{};
+    var colorIndex = 0;
+
+    for (final leg in widget.routeLegs) {
+      if (!map.containsKey(leg.tripId)) {
+        map[leg.tripId] = _tripPalette[colorIndex % _tripPalette.length];
+        colorIndex++;
+      }
+    }
+    return map;
   }
 
   void _applyCityData(CityData cityData, {required bool resetLayers}) {
@@ -76,6 +127,7 @@ class _MapWidgetState extends State<MapWidget> {
     if (resetLayers) {
       _markersAdded = false;
       _selectedStopsLayerAdded = false;
+      _routeLayerAdded = false;
     }
 
     _addMarkersIfReady();
@@ -83,18 +135,15 @@ class _MapWidgetState extends State<MapWidget> {
 
   void _onMapCreated(MapLibreMapController controller) {
     debugPrint('MAP CREATED');
-
     _mapController = controller;
-
     _addMarkersIfReady();
   }
 
   void _onStyleLoaded() {
     _styleLoaded = true;
-
     _markersAdded = false;
     _selectedStopsLayerAdded = false;
-
+    _routeLayerAdded = false;
     _addMarkersIfReady();
   }
 
@@ -143,14 +192,216 @@ class _MapWidgetState extends State<MapWidget> {
         ),
       );
 
+      await _updateRouteLayer();
       await _updateSelectedStopsLayer();
 
-      // IMPORTANT:
-      // Do not animate the camera here.
-      // Location tracking controls the camera automatically.
-    } catch (e) {
-      debugPrint('Failed to render stop groups: $e');
+      if (widget.routeLegs.isNotEmpty) {
+        await _fitCameraToRoute();
+      }
+    } catch (e, st) {
+      debugPrint('Failed to render stop groups: $e\n$st');
       _markersAdded = false;
+    }
+  }
+
+  Map<String, Object> _buildRouteLineGeoJson() {
+    final features = [];
+    final colorMap = _buildTripColorMap();
+
+    for (var i = 0; i < widget.routeLegs.length; i++) {
+      final leg = widget.routeLegs[i];
+      final fromStop = widget.cityData.stops[leg.fromStopId];
+      final toStop = widget.cityData.stops[leg.toStopId];
+
+      if (fromStop == null || toStop == null) continue;
+
+      final isTransfer = i > 0 && widget.routeLegs[i - 1].tripId != leg.tripId;
+      final hexColor = colorMap[leg.tripId] ?? '#D32F2F';
+
+      features.add({
+        'type': 'Feature',
+        'geometry': {
+          'type': 'LineString',
+          'coordinates': [
+            [fromStop.longitude, fromStop.latitude],
+            [toStop.longitude, toStop.latitude],
+          ],
+        },
+        'properties': {
+          'legIndex': i,
+          'tripId': leg.tripId.toString(),
+          'isTransfer': isTransfer,
+          'color': hexColor,
+        },
+      });
+    }
+
+    return {'type': 'FeatureCollection', 'features': features};
+  }
+
+  Map<String, Object> _buildRouteStopsGeoJson() {
+    final features = [];
+    final seenStopIds = <String>{};
+    final colorMap = _buildTripColorMap();
+
+    for (var i = 0; i < widget.routeLegs.length; i++) {
+      final leg = widget.routeLegs[i];
+      final isTransferAtStart =
+          i > 0 && widget.routeLegs[i - 1].tripId != leg.tripId;
+      final hexColor = colorMap[leg.tripId] ?? '#D32F2F';
+
+      final fromStop = widget.cityData.stops[leg.fromStopId];
+      if (fromStop != null && seenStopIds.add(fromStop.id)) {
+        features.add({
+          'type': 'Feature',
+          'geometry': {
+            'type': 'Point',
+            'coordinates': [fromStop.longitude, fromStop.latitude],
+          },
+          'properties': {
+            'id': fromStop.id,
+            'name': fromStop.name,
+            'tripId': leg.tripId.toString(),
+            'isTransfer': isTransferAtStart,
+            'color': hexColor,
+          },
+        });
+      }
+
+      final toStop = widget.cityData.stops[leg.toStopId];
+      if (toStop != null && seenStopIds.add(toStop.id)) {
+        features.add({
+          'type': 'Feature',
+          'geometry': {
+            'type': 'Point',
+            'coordinates': [toStop.longitude, toStop.latitude],
+          },
+          'properties': {
+            'id': toStop.id,
+            'name': toStop.name,
+            'tripId': leg.tripId.toString(),
+            'isTransfer': false,
+            'color': hexColor,
+          },
+        });
+      }
+    }
+
+    return {'type': 'FeatureCollection', 'features': features};
+  }
+
+  Future<void> _updateRouteLayer() async {
+    final controller = _mapController;
+    if (controller == null || !_styleLoaded || !_markersAdded) {
+      return;
+    }
+
+    final lineGeoJson = _buildRouteLineGeoJson();
+    final stopsGeoJson = _buildRouteStopsGeoJson();
+
+    try {
+      if (_routeLayerAdded) {
+        await controller.setGeoJsonSource('route-line-source', lineGeoJson);
+        await controller.setGeoJsonSource('route-stops-source', stopsGeoJson);
+        return;
+      }
+
+      await controller.addSource(
+        'route-line-source',
+        GeojsonSourceProperties(data: lineGeoJson),
+      );
+      await controller.addLineLayer(
+        'route-line-source',
+        'route-line-layer',
+        const LineLayerProperties(
+          lineColor: ['get', 'color'],
+          lineWidth: 5.5,
+          lineOpacity: 0.92,
+          lineCap: 'round',
+          lineJoin: 'round',
+        ),
+      );
+
+      await controller.addSource(
+        'route-stops-source',
+        GeojsonSourceProperties(data: stopsGeoJson),
+      );
+      await controller.addCircleLayer(
+        'route-stops-source',
+        'route-stops-layer',
+        const CircleLayerProperties(
+          circleRadius: 6,
+          circleColor: '#FFFFFF',
+          circleOpacity: 1.0,
+          circleStrokeColor: ['get', 'color'],
+          circleStrokeWidth: 2.5,
+        ),
+      );
+
+      _routeLayerAdded = true;
+    } catch (e, st) {
+      debugPrint('Failed to update route layer: $e\n$st');
+    }
+  }
+
+  Future<void> _fitCameraToRoute() async {
+    final controller = _mapController;
+    if (controller == null || !_styleLoaded || widget.routeLegs.isEmpty) {
+      return;
+    }
+
+    final points = <LatLng>[];
+    for (final leg in widget.routeLegs) {
+      final fromStop = widget.cityData.stops[leg.fromStopId];
+      final toStop = widget.cityData.stops[leg.toStopId];
+      if (fromStop != null) {
+        points.add(LatLng(fromStop.latitude, fromStop.longitude));
+      }
+      if (toStop != null) {
+        points.add(LatLng(toStop.latitude, toStop.longitude));
+      }
+    }
+
+    if (points.isEmpty) return;
+
+    var minLat = points.first.latitude;
+    var maxLat = points.first.latitude;
+    var minLng = points.first.longitude;
+    var maxLng = points.first.longitude;
+
+    for (final pt in points.skip(1)) {
+      if (pt.latitude < minLat) minLat = pt.latitude;
+      if (pt.latitude > maxLat) maxLat = pt.latitude;
+      if (pt.longitude < minLng) minLng = pt.longitude;
+      if (pt.longitude > maxLng) maxLng = pt.longitude;
+    }
+
+    try {
+      if (_isFollowingUser) {
+        await controller.updateMyLocationTrackingMode(
+          MyLocationTrackingMode.none,
+        );
+        if (mounted) {
+          setState(() => _isFollowingUser = false);
+        }
+      }
+
+      final bounds = LatLngBounds(
+        southwest: LatLng(minLat, minLng),
+        northeast: LatLng(maxLat, maxLng),
+      );
+
+      await controller.animateCamera(
+        CameraUpdate.newLatLngBounds(
+          bounds,
+          top: 190,
+          bottom: 260,
+          left: 48,
+          right: 48,
+        ),
+      );
+    } catch (e) {
+      debugPrint('Failed to fit camera to route: $e');
     }
   }
 
@@ -255,8 +506,6 @@ class _MapWidgetState extends State<MapWidget> {
     }
   }
 
-  // Called when MapLibre stops following the user's location,
-  // for example, when the user manually moves the map.
   void _onCameraTrackingDismissed() {
     if (!mounted || !_isFollowingUser) return;
 
@@ -265,7 +514,6 @@ class _MapWidgetState extends State<MapWidget> {
     });
   }
 
-  // Keep our UI state synchronized with MapLibre.
   void _onCameraTrackingChanged(MyLocationTrackingMode mode) {
     final isFollowing = mode != MyLocationTrackingMode.none;
 
@@ -276,7 +524,6 @@ class _MapWidgetState extends State<MapWidget> {
     });
   }
 
-  // Resume location following when the user presses the button.
   Future<void> _resumeLocationFollowing() async {
     final controller = _mapController;
     if (controller == null) return;
@@ -323,7 +570,6 @@ class _MapWidgetState extends State<MapWidget> {
           ),
         ),
 
-        // Return-to-location button.
         if (!_isFollowingUser)
           Positioned(
             right: 16,

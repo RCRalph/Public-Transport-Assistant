@@ -11,17 +11,69 @@ class CityData {
 
   late final UnmodifiableMapView<int, StopGroup> stopGroups;
   late final UnmodifiableMapView<String, Stop> stops;
+  late final UnmodifiableMapView<int, Route> routes;
+  late final UnmodifiableMapView<String, Trip> trips;
+
+  /// Outgoing connections from each `stopId`, sorted ascending by `departureTime`.
+  late final UnmodifiableMapView<String, List<TransitConnection>>
+  connectionsFromStop;
+
+  /// StopGroup IDs containing each `stopId` for transfer lookup.
+  late final UnmodifiableMapView<String, List<int>> groupIdsByStopId;
 
   CityData(city_fb.City city) : _city = city {
     final groups = _getStopsAndGroups(city);
-
     stopGroups = UnmodifiableMapView(groups);
 
-    stops = UnmodifiableMapView(
-      groups.values
-          .expand((group) => group.stops)
-          .fold<Map<String, Stop>>({}, (map, stop) => map..[stop.id] = stop),
-    );
+    final stopMap = <String, Stop>{};
+    final stopToGroups = <String, List<int>>{};
+
+    for (final group in groups.values) {
+      for (final stop in group.stops) {
+        stopMap[stop.id] = stop;
+        stopToGroups.putIfAbsent(stop.id, () => []).add(group.id);
+      }
+    }
+
+    stops = UnmodifiableMapView(stopMap);
+    groupIdsByStopId = UnmodifiableMapView(stopToGroups);
+
+    final parsedRoutes = _getRoutes(city);
+    routes = UnmodifiableMapView(parsedRoutes);
+
+    final tripMap = <String, Trip>{};
+    final outgoing = <String, List<TransitConnection>>{};
+
+    for (final route in parsedRoutes.values) {
+      for (final trip in route.trips) {
+        tripMap[trip.id] = trip;
+
+        for (var i = 0; i + 1 < trip.stops.length; i++) {
+          final current = trip.stops[i];
+          final next = trip.stops[i + 1];
+
+          outgoing
+              .putIfAbsent(current.stopId, () => [])
+              .add(
+                TransitConnection(
+                  routeId: route.id,
+                  tripId: trip.id,
+                  fromStopId: current.stopId,
+                  toStopId: next.stopId,
+                  departureTime: current.departureTime,
+                  arrivalTime: next.arrivalTime,
+                ),
+              );
+        }
+      }
+    }
+
+    for (final list in outgoing.values) {
+      list.sort((a, b) => a.departureTime.compareTo(b.departureTime));
+    }
+
+    trips = UnmodifiableMapView(tripMap);
+    connectionsFromStop = UnmodifiableMapView(outgoing);
   }
 
   static Future<CityData> fromFile(String path) async {
@@ -56,6 +108,22 @@ class CityData {
       );
 
       result[stopGroup.id] = stopGroup;
+    }
+
+    return result;
+  }
+
+  static Map<int, Route> _getRoutes(city_fb.City city) {
+    final routes = city.routes;
+    if (routes == null) {
+      throw FormatException("Invalid routes");
+    }
+
+    final result = <int, Route>{};
+
+    for (var i = 0; i < routes.length; i++) {
+      final route = Route.fromFbs(routes[i], i + 1);
+      result[route.id] = route;
     }
 
     return result;

@@ -40,6 +40,10 @@ Project for mobile systems
 - Updated stop listing to show actual stops
 - Changed default origin stop to be the closest one
 
+#### 07.12.2026 - 13.12.2026
+- Added route searching
+- Added route display on the map
+
 ## Getting Started
 
 This project is a starting point for a Flutter application.
