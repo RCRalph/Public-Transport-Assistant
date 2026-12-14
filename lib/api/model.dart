@@ -50,18 +50,44 @@ class StopGroup {
   final double longitude;
   final List<Stop> stops;
 
+  /// Maps neighboring [StopGroup.id] to distance (in meters).
+  final Map<int, int> neighborDistances;
+
   const StopGroup({
     required this.id,
     required this.name,
     required this.latitude,
     required this.longitude,
     required this.stops,
+    this.neighborDistances = const {},
   });
 
-  StopGroup.fromFbs(city_fb.StopGroup stopGroup, this.id, this.stops)
-    : name = stopGroup.name ?? "",
-      latitude = stopGroup.center?.latitude ?? 0,
-      longitude = stopGroup.center?.longitude ?? 0;
+  StopGroup.fromFbs(
+    city_fb.StopGroup stopGroup,
+    this.id,
+    this.stops, {
+    this.neighborDistances = const {},
+  }) : name = stopGroup.name ?? "",
+       latitude = stopGroup.center?.latitude ?? 0,
+       longitude = stopGroup.center?.longitude ?? 0;
+
+  StopGroup copyWith({
+    int? id,
+    String? name,
+    double? latitude,
+    double? longitude,
+    List<Stop>? stops,
+    Map<int, int>? neighborDistances,
+  }) {
+    return StopGroup(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      latitude: latitude ?? this.latitude,
+      longitude: longitude ?? this.longitude,
+      stops: stops ?? this.stops,
+      neighborDistances: neighborDistances ?? this.neighborDistances,
+    );
+  }
 }
 
 class TripStop {

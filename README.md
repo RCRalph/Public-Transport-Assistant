@@ -44,6 +44,10 @@ Project for mobile systems
 - Added route searching
 - Added route display on the map
 
+#### 14.12.2026 - 20.12.2026
+- Updated route search to accept neighboring stops
+- Installed on mobile device
+
 ## Getting Started
 
 This project is a starting point for a Flutter application.

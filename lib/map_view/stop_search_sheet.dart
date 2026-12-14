@@ -100,7 +100,7 @@ class _StopSearchSheetState extends State<StopSearchSheet> {
                   ? const Center(child: Text('No matching stops found'))
                   : ListView.separated(
                       itemCount: filteredStops.length,
-                      separatorBuilder: (_, __) => const Divider(height: 1),
+                      separatorBuilder: (_, _) => const Divider(height: 1),
                       itemBuilder: (context, index) {
                         final stop = filteredStops[index];
                         final isSelected = stop == widget.selectedStop;

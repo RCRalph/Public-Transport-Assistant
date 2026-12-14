@@ -93,21 +93,50 @@ class CityData {
     }
 
     final result = <int, StopGroup>{};
+    final nameToId = <String, int>{};
 
     for (var i = 0; i < stopGroups.length; i++) {
-      final stops = stopGroups[i].stops;
+      final fbGroup = stopGroups[i];
+      final stops = fbGroup.stops;
 
       if (stops == null) {
-        throw FormatException("Invalid stops for group ${stopGroups[i].name}");
+        throw FormatException("Invalid stops for group ${fbGroup.name}");
       }
 
+      final id = i + 1;
       final stopGroup = StopGroup.fromFbs(
-        stopGroups[i],
-        i + 1,
+        fbGroup,
+        id,
         stops.map(Stop.fromFbs).toList(),
       );
 
-      result[stopGroup.id] = stopGroup;
+      result[id] = stopGroup;
+      if (stopGroup.name.isNotEmpty) {
+        nameToId[stopGroup.name] = id;
+      }
+    }
+
+    for (var i = 0; i < stopGroups.length; i++) {
+      final fbGroup = stopGroups[i];
+      final neighbors = fbGroup.neighbors;
+      if (neighbors == null || neighbors.isEmpty) continue;
+
+      final id = i + 1;
+      final resolvedNeighbors = <int, int>{};
+
+      for (final neighbor in neighbors) {
+        final neighborName = neighbor.stopGroupName;
+        if (neighborName == null) continue;
+
+        final neighborId = nameToId[neighborName];
+        if (neighborId != null) {
+          resolvedNeighbors[neighborId] = neighbor.distance;
+        }
+      }
+
+      result[id] = result[id]!.copyWith(
+        neighborDistances: Map.unmodifiable(resolvedNeighbors),
+      );
     }
 
     return result;

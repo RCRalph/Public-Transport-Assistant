@@ -401,7 +401,7 @@ class _MapViewState extends State<MapView> {
     final durationMinutes = result.totalDuration != null
         ? (result.totalDuration! / 60).round()
         : 0;
-    final steps = _buildRouteSteps(cityData, result.legs);
+    final steps = _buildRouteSteps(cityData, result.transitConnections);
 
     return Card(
       elevation: 4,
@@ -538,20 +538,15 @@ class _MapViewState extends State<MapView> {
           final availableStops = _extractStops(cityData);
           _syncSelectionWithStops(availableStops);
 
-          final activeRouteLegs =
-              (_searchResult != null && _searchResult!.found)
-              ? _searchResult!.legs
-              : const <TransitConnection>[];
-
           return SafeArea(
             child: Stack(
               children: [
                 Positioned.fill(
                   child: MapWidget(
                     cityData: cityData,
+                    routeSearchResult: _searchResult,
                     originStop: _originStop,
                     destinationStop: _destinationStop,
-                    routeLegs: activeRouteLegs,
                     onClosestStopDetected: _handleClosestStopDetected,
                   ),
                 ),

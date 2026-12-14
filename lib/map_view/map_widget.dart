@@ -5,22 +5,33 @@ import 'package:geodesy/geodesy.dart' as geo;
 import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:public_transport_assistant/api/city_data.dart';
 import 'package:public_transport_assistant/api/model.dart';
+import 'package:public_transport_assistant/route_search/model.dart';
 
 class MapWidget extends StatefulWidget {
   const MapWidget({
     super.key,
     required this.cityData,
+    required this.routeSearchResult,
     this.originStop,
     this.destinationStop,
-    this.routeLegs = const [],
     this.onClosestStopDetected,
   });
 
   final CityData cityData;
   final String? originStop;
   final String? destinationStop;
-  final List<TransitConnection> routeLegs;
+  final RouteSearchResult? routeSearchResult;
   final ValueChanged<String>? onClosestStopDetected;
+
+  bool isChangedRoute(RouteSearchResult? newRoute) {
+    RouteSearchResult? oldRoute = routeSearchResult;
+
+    if (oldRoute == null || newRoute == null) {
+      return oldRoute != newRoute;
+    }
+
+    return oldRoute.equals(newRoute);
+  }
 
   @override
   State<MapWidget> createState() => _MapWidgetState();
@@ -63,48 +74,44 @@ class _MapWidgetState extends State<MapWidget> {
     final selectionChanged =
         oldWidget.originStop != widget.originStop ||
         oldWidget.destinationStop != widget.destinationStop;
-    final routeChanged = !_legsEqual(oldWidget.routeLegs, widget.routeLegs);
 
     if (cityChanged) {
       _applyCityData(widget.cityData, resetLayers: true);
-    } else {
-      if (selectionChanged) {
-        _updateSelectedStopsLayer();
-      }
-      if (routeChanged) {
-        _updateRouteLayer();
-        if (widget.routeLegs.isNotEmpty) {
-          _fitCameraToRoute();
-        }
+      return;
+    }
+
+    if (selectionChanged) {
+      _updateSelectedStopsLayer();
+    }
+
+    if (oldWidget.isChangedRoute(widget.routeSearchResult)) {
+      _updateRouteLayer();
+
+      final newRoute = widget.routeSearchResult;
+      if (newRoute != null && newRoute.isNotEmpty) {
+        _fitCameraToRoute();
       }
     }
   }
 
-  bool _legsEqual(List<TransitConnection> a, List<TransitConnection> b) {
-    if (identical(a, b)) return true;
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i].fromStopId != b[i].fromStopId ||
-          a[i].toStopId != b[i].toStopId ||
-          a[i].tripId != b[i].tripId ||
-          a[i].departureTime != b[i].departureTime ||
-          a[i].arrivalTime != b[i].arrivalTime) {
-        return false;
-      }
+  Map<String?, String> _buildTripColorMap() {
+    final route = widget.routeSearchResult;
+    if (route == null) {
+      return {};
     }
-    return true;
-  }
 
-  Map<Object, String> _buildTripColorMap() {
-    final map = <Object, String>{};
+    final map = <String?, String>{null: "#000000"};
     var colorIndex = 0;
 
-    for (final leg in widget.routeLegs) {
-      if (!map.containsKey(leg.tripId)) {
-        map[leg.tripId] = _tripPalette[colorIndex % _tripPalette.length];
+    for (final leg in route.legs) {
+      final tripId = leg.connection?.tripId;
+
+      if (!map.containsKey(tripId)) {
+        map[tripId] = _tripPalette[colorIndex % _tripPalette.length];
         colorIndex++;
       }
     }
+
     return map;
   }
 
@@ -195,7 +202,8 @@ class _MapWidgetState extends State<MapWidget> {
       await _updateRouteLayer();
       await _updateSelectedStopsLayer();
 
-      if (widget.routeLegs.isNotEmpty) {
+      final route = widget.routeSearchResult;
+      if (route != null && route.isNotEmpty) {
         await _fitCameraToRoute();
       }
     } catch (e, st) {
@@ -205,18 +213,23 @@ class _MapWidgetState extends State<MapWidget> {
   }
 
   Map<String, Object> _buildRouteLineGeoJson() {
+    final route = widget.routeSearchResult;
+    if (route == null) {
+      return {};
+    }
+
     final features = [];
     final colorMap = _buildTripColorMap();
 
-    for (var i = 0; i < widget.routeLegs.length; i++) {
-      final leg = widget.routeLegs[i];
+    for (var i = 0; i < route.routeLength; i++) {
+      final leg = route.legs[i];
       final fromStop = widget.cityData.stops[leg.fromStopId];
       final toStop = widget.cityData.stops[leg.toStopId];
 
       if (fromStop == null || toStop == null) continue;
 
-      final isTransfer = i > 0 && widget.routeLegs[i - 1].tripId != leg.tripId;
-      final hexColor = colorMap[leg.tripId] ?? '#D32F2F';
+      final isTransfer = i > 0 && route.legs[i - 1] != leg;
+      final hexColor = colorMap[leg.connection?.tripId] ?? '#D32F2F';
 
       features.add({
         'type': 'Feature',
@@ -229,7 +242,7 @@ class _MapWidgetState extends State<MapWidget> {
         },
         'properties': {
           'legIndex': i,
-          'tripId': leg.tripId.toString(),
+          'tripId': leg.connection?.tripId,
           'isTransfer': isTransfer,
           'color': hexColor,
         },
@@ -240,15 +253,19 @@ class _MapWidgetState extends State<MapWidget> {
   }
 
   Map<String, Object> _buildRouteStopsGeoJson() {
+    final route = widget.routeSearchResult;
+    if (route == null) {
+      return {};
+    }
+
     final features = [];
     final seenStopIds = <String>{};
     final colorMap = _buildTripColorMap();
 
-    for (var i = 0; i < widget.routeLegs.length; i++) {
-      final leg = widget.routeLegs[i];
-      final isTransferAtStart =
-          i > 0 && widget.routeLegs[i - 1].tripId != leg.tripId;
-      final hexColor = colorMap[leg.tripId] ?? '#D32F2F';
+    for (var i = 0; i < route.routeLength; i++) {
+      final leg = route.legs[i];
+      final isTransferAtStart = i > 0 && route.legs[i - 1] != leg;
+      final hexColor = colorMap[leg.connection?.tripId] ?? '#D32F2F';
 
       final fromStop = widget.cityData.stops[leg.fromStopId];
       if (fromStop != null && seenStopIds.add(fromStop.id)) {
@@ -261,7 +278,7 @@ class _MapWidgetState extends State<MapWidget> {
           'properties': {
             'id': fromStop.id,
             'name': fromStop.name,
-            'tripId': leg.tripId.toString(),
+            'tripId': leg.connection?.tripId,
             'isTransfer': isTransferAtStart,
             'color': hexColor,
           },
@@ -279,7 +296,7 @@ class _MapWidgetState extends State<MapWidget> {
           'properties': {
             'id': toStop.id,
             'name': toStop.name,
-            'tripId': leg.tripId.toString(),
+            'tripId': leg.connection?.tripId,
             'isTransfer': false,
             'color': hexColor,
           },
@@ -345,13 +362,18 @@ class _MapWidgetState extends State<MapWidget> {
   }
 
   Future<void> _fitCameraToRoute() async {
+    final route = widget.routeSearchResult;
+    if (route == null) {
+      return;
+    }
+
     final controller = _mapController;
-    if (controller == null || !_styleLoaded || widget.routeLegs.isEmpty) {
+    if (controller == null || !_styleLoaded || route.isEmpty) {
       return;
     }
 
     final points = <LatLng>[];
-    for (final leg in widget.routeLegs) {
+    for (final leg in route.legs) {
       final fromStop = widget.cityData.stops[leg.fromStopId];
       final toStop = widget.cityData.stops[leg.toStopId];
       if (fromStop != null) {
@@ -555,6 +577,11 @@ class _MapWidgetState extends State<MapWidget> {
 
           onMapCreated: _onMapCreated,
           onStyleLoadedCallback: _onStyleLoaded,
+
+          compassEnabled: true,
+          compassViewPosition: CompassViewPosition.topRight,
+          // Increase `y` to push the compass further down from the top edge.
+          compassViewMargins: const Point<num>(16, 216),
 
           myLocationEnabled: true,
           myLocationTrackingMode: MyLocationTrackingMode.trackingCompass,
